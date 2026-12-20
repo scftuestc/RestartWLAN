@@ -6,6 +6,7 @@
 #   -Adapter <名称>        指定网卡, 默认 WLAN; 默认名不存在时自动识别无线网卡
 #   -PingCount <次数>      丢包测试包数, 默认 20
 #   -PingIntervalMs <毫秒> 丢包测试间隔, 默认 500
+#   -HighPingMs <毫秒>     高延迟阈值, 默认 100; 达到即视为异常并提前结束测试
 #   -Lang auto|zh|en       界面语言, 默认跟随 Windows 显示语言
 #   -Yes                   自动选择推荐动作, 不询问
 #   -NoPause               跳过结尾 Enter
@@ -22,6 +23,7 @@ param(
     [string]$Adapter = 'WLAN',
     [ValidateRange(1, 200)][int]$PingCount = 20,
     [ValidateRange(10, 5000)][int]$PingIntervalMs = 500,
+    [ValidateRange(1, 10000)][int]$HighPingMs = 100,
     [Alias('Language')]
     [ValidateSet('auto', 'zh', 'en')]
     [string]$Lang = 'auto',
@@ -43,7 +45,7 @@ try {
     $oemCodePage = [System.Globalization.CultureInfo]::CurrentCulture.TextInfo.OEMCodePage
     [Console]::OutputEncoding = [System.Text.Encoding]::GetEncoding($oemCodePage)
 } catch { }
-$script:Version = '4.0'
+$script:Version = '4.1'
 $script:TotalSections = 6
 $script:Sites = @(
     'www.baidu.com'
@@ -67,6 +69,9 @@ $script:LangData = @{
         Common_BadgeReadOnly       = '   (只读模式: 未提权)'
         Common_PromptExit          = '   按 Enter 键退出'
         Common_UnhandledError      = '   × 发生未处理的错误: {0}'
+        Ask_SkipTestsPrompt        = '   是否跳过测试直接重启网卡? (y/N): '
+        Test_IssuePrompt           = '   检测到丢包/高延迟; 是否跳过剩余测试并立即重启网卡? (y/N): '
+        Restart_ProceedRecommended = '   正在执行推荐动作: 禁用省电并重启网卡。'
 
         Error_NonInteractive       = '非交互环境且未指定 -Yes 或 -DryRun, 已退出。'
         Error_AdminRequired        = '该操作需要管理员权限, 请用 RestartWLAN.bat 或管理员 PowerShell 运行。'
@@ -143,6 +148,9 @@ $script:LangData = @{
         Loss_MaybeIcmp             = '      [i] 网关 100% 不响应 ICMP; 结合网站测试, 这不一定是网卡丢包。'
         Loss_AfterOk               = '      √ 复测 0 丢包。'
         Loss_SkippedIcmp           = '   (网关 ICMP 被拦截, 跳过丢包复测)'
+        Loss_HighPing              = '      × 检测到高延迟: 最大 {0} ms (阈值 {1} ms)。'
+        Loss_EarlyStopped          = '      ! 已提前停止丢包测试 (已发送 {0}/{1} 包)'
+        Site_Skipped               = '   (已跳过网站连通性测试)'
 
         Site_Heading               = '   网站连通性 (DNS + TCP 443, {0} 个网站):'
         Site_Summary               = '   汇总 : {0}/{1} 网站可达'
@@ -207,7 +215,7 @@ $script:LangData = @{
 
         Summary_Title              = '结果汇总'
         Summary_Loss               = '   网关丢包 : {0}  ->  {1}'
-        Summary_Sites              = '   网站可达 : {0}/{1}  ->  {2}/{3}'
+        Summary_Sites              = '   网站可达 : {0}  ->  {1}'
         Summary_Power              = '   省电模式 : {0}'
         Summary_Conclusion         = '   结论     : {0}'
         Summary_Advice             = '   建议     : {0}'
@@ -224,6 +232,8 @@ $script:LangData = @{
         Con_NoGatewaySitesOk       = '未获取到网关, 未能测量链路丢包; 网站可达。'
         Con_NoGatewaySitesFail     = '未获取到网关, 且网站不可达; 无法判断是否为网卡问题, 建议检查 Wi-Fi/路由器。'
         Con_NotRecovered           = '网络未完全恢复, 建议检查 Wi-Fi 连接或路由器后重试。'
+        Con_StillHighPing          = '重启后仍有高延迟, 建议进一步检查 Wi-Fi / 路由器。'
+        Con_RestartedNoBefore      = '已跳过重启前检测; 重启后复测正常。'
 
         Log_File                   = ' [i] 本次日志: {0}'
         Log_StartFailed            = ' [i] 无法写入日志, 本次运行不记录日志。'
@@ -238,6 +248,9 @@ $script:LangData = @{
         Common_BadgeReadOnly       = '   (read-only: not elevated)'
         Common_PromptExit          = '   Press Enter to exit'
         Common_UnhandledError      = '   × Unhandled error: {0}'
+        Ask_SkipTestsPrompt        = '   Skip tests and restart the adapter now? (y/N): '
+        Test_IssuePrompt           = '   Packet loss / high latency detected; skip remaining tests and restart the adapter now? (y/N): '
+        Restart_ProceedRecommended = '   Running the recommended action: disable power saving and restart the adapter.'
 
         Error_NonInteractive       = 'Non-interactive session without -Yes or -DryRun; exiting.'
         Error_AdminRequired        = 'This action requires administrator rights; run RestartWLAN.bat or an elevated PowerShell.'
@@ -314,6 +327,9 @@ $script:LangData = @{
         Loss_MaybeIcmp             = '      [i] The gateway did not answer ICMP at all; combined with the site test, this is not necessarily adapter loss.'
         Loss_AfterOk               = '      √ 0 packet loss after the restart.'
         Loss_SkippedIcmp           = '   (gateway ICMP blocked; packet loss retest skipped)'
+        Loss_HighPing              = '      × High latency detected: max {0} ms (threshold {1} ms).'
+        Loss_EarlyStopped          = '      ! Packet-loss test stopped early ({0}/{1} ping(s) sent)'
+        Site_Skipped               = '   (Site connectivity test skipped)'
 
         Site_Heading               = '   Site connectivity (DNS + TCP 443, {0} site(s)):'
         Site_Summary               = '   Summary : {0}/{1} site(s) reachable'
@@ -378,7 +394,7 @@ $script:LangData = @{
 
         Summary_Title              = 'Result summary'
         Summary_Loss               = '   Gateway loss : {0}  ->  {1}'
-        Summary_Sites              = '   Sites        : {0}/{1}  ->  {2}/{3}'
+        Summary_Sites              = '   Sites        : {0}  ->  {1}'
         Summary_Power              = '   Power saving : {0}'
         Summary_Conclusion         = '   Conclusion   : {0}'
         Summary_Advice             = '   Advice       : {0}'
@@ -395,6 +411,8 @@ $script:LangData = @{
         Con_NoGatewaySitesOk       = 'No gateway was available, so link loss could not be measured; sites are reachable.'
         Con_NoGatewaySitesFail     = 'No gateway and sites are unreachable; unable to determine adapter status. Check Wi-Fi/router.'
         Con_NotRecovered           = 'Network did not fully recover; check the Wi-Fi connection or router and try again.'
+        Con_StillHighPing          = 'High latency persists after the restart; check the Wi-Fi connection or router.'
+        Con_RestartedNoBefore      = 'Pre-restart tests were skipped; post-restart checks are clean.'
 
         Log_File                   = ' [i] Log file: {0}'
         Log_StartFailed            = ' [i] Unable to write a log; logging disabled for this run.'
@@ -507,6 +525,7 @@ function Read-Choice([string]$PromptKey, [string]$Default, [string[]]$Allowed) {
 Initialize-Language $Lang
 $script:PingCount = $PingCount
 $script:PingIntervalMs = $PingIntervalMs
+$script:HighPingMs = $HighPingMs
 $script:SiteTimeoutMs = $SiteTimeoutMs
 $script:ReconnectTimeoutSec = $ReconnectTimeoutSec
 $script:DryRun = [bool]$DryRun
@@ -587,6 +606,7 @@ if (-not $isAdmin -and -not $script:DryRun) {
             '-Adapter', ('"' + $script:AdapterName + '"'),
             '-PingCount', ([string]$PingCount),
             '-PingIntervalMs', ([string]$PingIntervalMs),
+            '-HighPingMs', ([string]$HighPingMs),
             '-SiteTimeoutMs', ([string]$SiteTimeoutMs),
             '-ReconnectTimeoutSec', ([string]$ReconnectTimeoutSec),
             '-Lang', $script:LangName
@@ -1023,10 +1043,20 @@ function Show-NetworkInfo {
 
 # ---------- 连通性测试 ----------
 function New-SkippedLoss {
-    return [pscustomobject]@{ Sent = 0; Received = 0; Loss = 0; Avg = $null; Max = $null; Jitter = $null; Skipped = $true }
+    return [pscustomobject]@{
+        Sent = 0; Received = 0; Loss = 0; Avg = $null; Max = $null; Jitter = $null
+        Skipped = $true; Planned = 0; Aborted = $false
+        LossDetected = $false; HighPing = $false; HighPingMs = $script:HighPingMs; Issue = $false
+    }
 }
 
-function Test-Loss([string]$Target) {
+function New-SkippedSites {
+    return [pscustomobject]@{
+        Total = 0; Ok = 0; Fail = 0; DnsFail = 0; TcpFail = 0; Skipped = $true; Results = @()
+    }
+}
+
+function Test-Loss([string]$Target, [switch]$StopEarly) {
     if (-not $Target) {
         Say 'Loss_NoTarget'
         return New-SkippedLoss
@@ -1035,14 +1065,32 @@ function Test-Loss([string]$Target) {
     SayF 'Loss_Heading' @($Target, $script:PingCount, $script:PingIntervalMs)
     $ping = [System.Net.NetworkInformation.Ping]::new()
     $times = [System.Collections.Generic.List[int]]::new()
-    $sent = $script:PingCount
+    $planned = $script:PingCount
+    $sent = 0
+    $aborted = $false
     try {
-        for ($i = 0; $i -lt $sent; $i++) {
+        for ($i = 0; $i -lt $planned; $i++) {
+            $sent = $i + 1
+            $rtt = $null
             try {
                 $reply = $ping.Send($Target, 1000)
-                if ($reply.Status -eq 'Success') { $times.Add([int]$reply.RoundtripTime) }
+                if ($reply.Status -eq 'Success') {
+                    $rtt = [int]$reply.RoundtripTime
+                    $times.Add($rtt)
+                }
             } catch { }
-            if ($i -lt $sent - 1 -and $script:PingIntervalMs -gt 0) {
+
+            if ($StopEarly) {
+                # 全部无响应时可能是网关禁 ping, 继续测完由网站测试判断; 只要有过响应, 之后的无响应才视为确认丢包
+                $confirmedLoss = ($times.Count -gt 0) -and (($sent - $times.Count) -gt 0)
+                $highPing = ($null -ne $rtt) -and ($rtt -ge $script:HighPingMs)
+                if ($confirmedLoss -or $highPing) {
+                    if ($sent -lt $planned) { $aborted = $true }
+                    break
+                }
+            }
+
+            if ($i -lt $planned - 1 -and $script:PingIntervalMs -gt 0) {
                 Start-Sleep -Milliseconds $script:PingIntervalMs
             }
         }
@@ -1062,8 +1110,13 @@ function Test-Loss([string]$Target) {
         $jitter = $stats.Maximum - $stats.Minimum
     }
 
+    $lossDetected = ($received -gt 0) -and ($loss -gt 0)
+    $highPingDetected = ($null -ne $max) -and ($max -ge $script:HighPingMs)
+
     SayF 'Loss_Line' @($loss, $sent)
+    if ($aborted) { SayF 'Loss_EarlyStopped' @($sent, $planned) }
     if ($null -ne $avg) { SayF 'Loss_Rtt' @($avg, $max, $jitter) }
+    if ($highPingDetected) { SayF 'Loss_HighPing' @($max, $script:HighPingMs) }
 
     return [pscustomobject]@{
         Sent = $sent
@@ -1073,6 +1126,12 @@ function Test-Loss([string]$Target) {
         Max = $max
         Jitter = $jitter
         Skipped = $false
+        Planned = $planned
+        Aborted = $aborted
+        LossDetected = $lossDetected
+        HighPing = $highPingDetected
+        HighPingMs = $script:HighPingMs
+        Issue = ($lossDetected -or $highPingDetected)
     }
 }
 
@@ -1154,6 +1213,7 @@ function Test-Sites {
         Fail = $script:Sites.Count - $ok
         DnsFail = $dnsFail
         TcpFail = $tcpFail
+        Skipped = $false
         Results = $results
     }
 }
@@ -1163,6 +1223,7 @@ function Test-ControlConnectivity {
 }
 
 function Show-SiteHint($Loss, $Sites, [bool]$IcmpBlocked) {
+    if ($Sites.Skipped) { return }
     if ($IcmpBlocked -and $Sites.Ok -gt 0) {
         SayF 'Site_HintIcmp' @($Sites.Ok, $Sites.Total)
         return
@@ -1261,6 +1322,11 @@ function Format-LossCell($Loss, [bool]$IcmpBlocked) {
     return ('{0}/{1}' -f $Loss.Loss, $Loss.Sent)
 }
 
+function Format-SiteCell($Sites) {
+    if ($Sites.Skipped) { return (T 'Summary_NotMeasured') }
+    return ('{0}/{1}' -f $Sites.Ok, $Sites.Total)
+}
+
 function Show-Summary($BeforeLoss, $BeforeSites, $AfterLoss, $AfterSites, $Wait, [bool]$BeforeIcmp, [bool]$AfterIcmp) {
     Write-Host ''
     Write-Host ' ------------------------------------------------'
@@ -1275,17 +1341,22 @@ function Show-Summary($BeforeLoss, $BeforeSites, $AfterLoss, $AfterSites, $Wait,
     }
 
     SayF 'Summary_Loss' @($beforeCell, $afterCell)
-    SayF 'Summary_Sites' @($BeforeSites.Ok, $BeforeSites.Total, $AfterSites.Ok, $AfterSites.Total)
+    SayF 'Summary_Sites' @((Format-SiteCell $BeforeSites), (Format-SiteCell $AfterSites))
     if ($script:PowerChange) { SayF 'Summary_Power' @($script:PowerChange) }
 
-    $afterSitesOk = ($AfterSites.Fail -eq 0)
+    $afterSitesOk = ($AfterSites.Skipped -or $AfterSites.Fail -eq 0)
     $afterConfirmedLoss = (-not $AfterLoss.Skipped) -and ($AfterLoss.Loss -gt 0) -and (-not $AfterIcmp)
-    $beforeBad = (-not $BeforeLoss.Skipped -and $BeforeLoss.Loss -gt 0) -or ($BeforeSites.Fail -gt 0)
+    $afterHighPing = (-not $AfterLoss.Skipped) -and $AfterLoss.HighPing -and (-not $AfterIcmp)
+    $beforeBad = (-not $BeforeLoss.Skipped -and (($BeforeLoss.Loss -gt 0) -or $BeforeLoss.HighPing)) -or
+        (-not $BeforeSites.Skipped -and $BeforeSites.Fail -gt 0)
+    $beforeAllSkipped = ($BeforeLoss.Skipped -and $BeforeSites.Skipped)
 
     if (-not $Wait.Connected -and -not $afterSitesOk) {
         $conclusion = T 'Con_NotRecovered'
     } elseif ($afterConfirmedLoss) {
         $conclusion = T 'Con_StillLoss'
+    } elseif ($afterHighPing) {
+        $conclusion = T 'Con_StillHighPing'
     } elseif (-not $afterSitesOk) {
         if ($Wait.IcmpBlocked -or $AfterIcmp) { $conclusion = T 'Con_IcmpSitesFail' }
         elseif ($Wait.NoGateway -or $AfterLoss.Skipped) { $conclusion = T 'Con_NoGatewaySitesFail' }
@@ -1294,6 +1365,8 @@ function Show-Summary($BeforeLoss, $BeforeSites, $AfterLoss, $AfterSites, $Wait,
         $conclusion = T 'Con_IcmpBlocked'
     } elseif ($Wait.NoGateway) {
         $conclusion = T 'Con_NoGatewaySitesOk'
+    } elseif ($beforeAllSkipped) {
+        $conclusion = T 'Con_RestartedNoBefore'
     } elseif ($beforeBad) {
         $conclusion = T 'Con_Fixed'
     } else {
@@ -1301,9 +1374,9 @@ function Show-Summary($BeforeLoss, $BeforeSites, $AfterLoss, $AfterSites, $Wait,
     }
 
     SayF 'Summary_Conclusion' @($conclusion)
-    if ($afterConfirmedLoss) { SayF 'Summary_Advice' @((T 'Con_Advice')) }
+    if ($afterConfirmedLoss -or $afterHighPing) { SayF 'Summary_Advice' @((T 'Con_Advice')) }
 
-    if ($afterConfirmedLoss -or -not $afterSitesOk) { $script:ExitCode = 1 }
+    if ($afterConfirmedLoss -or $afterHighPing -or -not $afterSitesOk) { $script:ExitCode = 1 }
 }
 
 function Select-Action {
@@ -1355,23 +1428,70 @@ function Main {
     elseif ($script:ReadOnly) { $badge = T 'Common_BadgeReadOnly' }
     SayF 'Common_BannerAdapter' @($script:AdapterName, $badge)
 
-    Show-Section 1 'Section_Adapter'
-    Show-AdapterInfo
+    $quickRestart = $false
+    if ($script:Interactive -and -not $script:Yes -and -not $script:DryRun -and -not $script:ReadOnly) {
+        if ((Read-Choice 'Ask_SkipTestsPrompt' 'n' @('y', 'n')) -eq 'y') {
+            $quickRestart = $true
+        }
+    }
 
-    Show-Section 2 'Section_Network'
-    $net = Show-NetworkInfo
-    $router = if ($net) { $net.Gateway } else { $null }
+    $earlyRestart = $false
+    $router = $null
+    $preIcmp = $false
 
-    Show-Section 3 'Section_Test'
-    if ($router) { $beforeLoss = Test-Loss $router }
-    else { $beforeLoss = New-SkippedLoss }
-    $beforeSites = Test-Sites
-    $preIcmp = (-not $beforeLoss.Skipped) -and ($beforeLoss.Loss -eq $beforeLoss.Sent) -and ($beforeSites.Ok -gt 0)
+    if ($quickRestart) {
+        $beforeLoss = New-SkippedLoss
+        $beforeSites = New-SkippedSites
+    } else {
+        Show-Section 1 'Section_Adapter'
+        Show-AdapterInfo
 
-    if ($preIcmp) { Say 'Loss_MaybeIcmp' }
-    elseif (-not $beforeLoss.Skipped -and $beforeLoss.Loss -eq 0) { Say 'Loss_Normal' }
-    elseif (-not $beforeLoss.Skipped) { Say 'Loss_Lossy' }
-    Show-SiteHint $beforeLoss $beforeSites $preIcmp
+        Show-Section 2 'Section_Network'
+        $net = Show-NetworkInfo
+        $router = if ($net) { $net.Gateway } else { $null }
+
+        Show-Section 3 'Section_Test'
+        $canEarlyAbort = (-not $script:DryRun -and -not $script:ReadOnly)
+        if ($router) { $beforeLoss = Test-Loss $router -StopEarly:$canEarlyAbort }
+        else { $beforeLoss = New-SkippedLoss }
+
+        $issuePrompted = $false
+        $skipSites = $false
+        if ($canEarlyAbort -and $beforeLoss.Issue) {
+            $issuePrompted = $true
+            $restartNow = $script:Yes
+            if (-not $restartNow) {
+                $restartNow = ((Read-Choice 'Test_IssuePrompt' 'n' @('y', 'n')) -eq 'y')
+            }
+            if ($restartNow) {
+                $skipSites = $true
+                $earlyRestart = $true
+            }
+        }
+
+        if ($skipSites) {
+            Say 'Site_Skipped'
+            $beforeSites = New-SkippedSites
+        } else {
+            $beforeSites = Test-Sites
+        }
+        $preIcmp = (-not $beforeLoss.Skipped) -and ($beforeLoss.Loss -eq $beforeLoss.Sent) -and ($beforeSites.Ok -gt 0)
+
+        # 网关全部无响应且网站也不可达时, 到这里才能确认不是单纯禁 ping
+        if ($canEarlyAbort -and -not $issuePrompted -and -not $preIcmp -and -not $beforeLoss.Skipped -and
+            (($beforeLoss.Loss -gt 0) -or $beforeLoss.HighPing)) {
+            $restartNow = $script:Yes
+            if (-not $restartNow) {
+                $restartNow = ((Read-Choice 'Test_IssuePrompt' 'n' @('y', 'n')) -eq 'y')
+            }
+            if ($restartNow) { $earlyRestart = $true }
+        }
+
+        if ($preIcmp) { Say 'Loss_MaybeIcmp' }
+        elseif (-not $beforeLoss.Skipped -and $beforeLoss.Loss -eq 0 -and -not $beforeLoss.HighPing) { Say 'Loss_Normal' }
+        elseif (-not $beforeLoss.Skipped -and $beforeLoss.Loss -gt 0) { Say 'Loss_Lossy' }
+        Show-SiteHint $beforeLoss $beforeSites $preIcmp
+    }
 
     if ($script:DryRun) {
         Show-Section 4 'Section_Action'
@@ -1382,14 +1502,14 @@ function Main {
         else { Say 'Power_NoTarget' }
         SayF 'Menu_DryRunRestart' @($script:AdapterName)
         Say 'Menu_DryRunEnd'
-        $confirmedLoss = (-not $beforeLoss.Skipped -and $beforeLoss.Loss -gt 0 -and -not $preIcmp)
+        $confirmedLoss = (-not $beforeLoss.Skipped -and -not $preIcmp -and (($beforeLoss.Loss -gt 0) -or $beforeLoss.HighPing))
         if ($confirmedLoss -or $beforeSites.Fail -gt 0) { $script:ExitCode = 1 }
         return
     }
 
     if ($script:ReadOnly) {
         Say 'ReadOnly_Notice'
-        $confirmedLoss = (-not $beforeLoss.Skipped -and $beforeLoss.Loss -gt 0 -and -not $preIcmp)
+        $confirmedLoss = (-not $beforeLoss.Skipped -and -not $preIcmp -and (($beforeLoss.Loss -gt 0) -or $beforeLoss.HighPing))
         if ($confirmedLoss -or $beforeSites.Fail -gt 0) { $script:ExitCode = 1 }
         return
     }
@@ -1404,7 +1524,12 @@ function Main {
         Say 'Power_NoProperty'
     }
 
-    $action = Select-Action
+    if ($quickRestart -or $earlyRestart) {
+        Say 'Restart_ProceedRecommended'
+        $action = 'd'
+    } else {
+        $action = Select-Action
+    }
     if ($action -eq 'n') {
         Say 'Menu_Canceled'
         return
@@ -1462,7 +1587,7 @@ function Main {
         $afterLoss = New-SkippedLoss
     } else {
         $afterLoss = Test-Loss $router
-        if (-not $afterLoss.Skipped -and $afterLoss.Loss -eq 0) { Say 'Loss_AfterOk' }
+        if (-not $afterLoss.Skipped -and $afterLoss.Loss -eq 0 -and -not $afterLoss.HighPing) { Say 'Loss_AfterOk' }
     }
 
     $afterSites = Test-Sites
